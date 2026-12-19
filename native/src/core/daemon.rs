@@ -28,8 +28,10 @@ use nix::sys::signal::SigSet;
 use nix::unistd::{dup2_stderr, dup2_stdin, dup2_stdout, getpid, getuid, setsid};
 use num_traits::AsPrimitive;
 use std::fmt::Write as _;
+use std::fs;
 use std::io::{BufReader, Write};
 use std::os::fd::{AsFd, AsRawFd, IntoRawFd, RawFd};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UCred, UnixListener, UnixStream};
 use std::process::{Command, exit};
 use std::sync::OnceLock;
@@ -65,6 +67,7 @@ pub struct MagiskD {
     pub sdk_int: i32,
     pub is_emulator: bool,
     pub is_headless: bool,
+    pub is_redroid: bool,
     is_recovery: bool,
     exe_attr: FileAttr,
 }
@@ -230,7 +233,13 @@ impl MagiskD {
                 client.write_pod(&RespondCode::ACCESS_DENIED.repr).log_ok();
                 return;
             }
-            RequestCode::ZYGISK if !is_zygote => {
+            RequestCode::ZYGISK
+                if !is_zygote
+                    && !(self.is_redroid
+                        && is_root
+                        && (context.is_empty() || &context == "unconfined")
+                        && cred.pid.is_some_and(is_redroid_zygote)) =>
+            {
                 // Invalid client context
                 client.write_pod(&RespondCode::ACCESS_DENIED.repr).log_ok();
                 return;
@@ -254,6 +263,43 @@ impl MagiskD {
             })
         }
     }
+}
+
+fn is_redroid_zygote(pid: i32) -> bool {
+    fn parent_pid(pid: i32) -> Option<i32> {
+        fs::read_to_string(format!("/proc/{pid}/status"))
+            .ok()?
+            .lines()
+            .find_map(|line| line.strip_prefix("PPid:"))?
+            .trim()
+            .parse()
+            .ok()
+    }
+
+    let Some(parent) = parent_pid(pid) else {
+        return false;
+    };
+
+    // Both the init-managed zygotes and their unspecialized children use app_process.
+    let zygote = if parent == 1 { pid } else { parent };
+    if zygote <= 1 || (zygote != pid && parent_pid(zygote) != Some(1)) {
+        return false;
+    }
+    let Ok(exe) = fs::metadata(format!("/proc/{pid}/exe")) else {
+        return false;
+    };
+    if zygote != pid
+        && !fs::metadata(format!("/proc/{zygote}/exe"))
+            .is_ok_and(|parent| parent.dev() == exe.dev() && parent.ino() == exe.ino())
+    {
+        return false;
+    }
+
+    ["/system/bin/app_process32", "/system/bin/app_process64"]
+        .iter()
+        .any(|path| {
+            fs::metadata(path).is_ok_and(|app| app.dev() == exe.dev() && app.ino() == exe.ino())
+        })
 }
 
 fn switch_cgroup(cgroup: &str, pid: i32) {
@@ -389,6 +435,7 @@ fn daemon_entry() {
         sdk_int,
         is_emulator,
         is_headless,
+        is_redroid: get_prop(cstr!("ro.boot.redroid_magisk")) == "1",
         is_recovery,
         exe_attr,
         ..Default::default()

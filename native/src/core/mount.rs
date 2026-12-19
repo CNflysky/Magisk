@@ -17,8 +17,25 @@ use std::path::{Path, PathBuf};
 const DYNAMIC_MAJOR_MIN: u32 = 240;
 const DYNAMIC_MAJOR_MAX: u32 = 254;
 
-pub fn setup_preinit_dir() {
+pub fn setup_preinit_dir(is_redroid: bool) {
     let magisk_tmp = get_magisk_tmp();
+    let mnt_path = cstr::buf::default()
+        .join_path(magisk_tmp)
+        .join_path(PREINITMIRR);
+
+    let link_preinit = |preinit_dir: &Utf8CStr| -> LoggedResult<()> {
+        preinit_dir.mkdir(0o700)?;
+        mnt_path.mkdirs(0o755)?;
+        mnt_path.remove().ok();
+        mnt_path.create_symlink_to(preinit_dir)?;
+        info!("* Found preinit dir: {}", preinit_dir);
+        Ok(())
+    };
+
+    if is_redroid {
+        link_preinit(cstr!("/data/adb/preinit")).ok();
+        return;
+    }
 
     // Mount preinit directory
     let dev_path = cstr::buf::new::<64>()
@@ -33,9 +50,6 @@ pub fn setup_preinit_dir() {
         // What we do instead is to scan through the current mountinfo and find a pre-existing
         // mount point mounting our desired partition, and then bind mount the target folder.
         let preinit_dev = attr.st.st_rdev;
-        let mnt_path = cstr::buf::default()
-            .join_path(magisk_tmp)
-            .join_path(PREINITMIRR);
         for info in parse_mount_info("self") {
             if info.root == "/" && info.device == preinit_dev {
                 if !info.fs_option.split(',').any(|s| s == "rw") {
@@ -46,15 +60,7 @@ pub fn setup_preinit_dir() {
                 let target = Utf8CStr::from_string(&mut target);
                 let mut preinit_dir = resolve_preinit_dir(target);
                 let preinit_dir = Utf8CStr::from_string(&mut preinit_dir);
-                let r = || -> LoggedResult<()> {
-                    preinit_dir.mkdir(0o700)?;
-                    mnt_path.mkdirs(0o755)?;
-                    mnt_path.remove().ok();
-                    mnt_path.create_symlink_to(preinit_dir)?;
-                    Ok(())
-                }();
-                if r.is_ok() {
-                    info!("* Found preinit dir: {}", preinit_dir);
+                if link_preinit(preinit_dir).is_ok() {
                     return;
                 }
             }

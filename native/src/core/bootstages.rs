@@ -191,7 +191,7 @@ impl MagiskD {
                 .log_ok();
         }
 
-        setup_preinit_dir();
+        setup_preinit_dir(self.is_redroid);
         if self.zygisk_enabled.load(Ordering::Relaxed) {
             self.zygisk.lock().reset(true);
         }
