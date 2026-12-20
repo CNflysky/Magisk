@@ -141,8 +141,8 @@ impl MagiskD {
             .ok();
         let safe_mode = boot_cnt >= 2
             || get_prop(cstr!("persist.sys.safemode")) == "1"
-            || get_prop(cstr!("ro.sys.safemode")) == "1"
-            || check_key_combo();
+            || get_prop(cstr!("ro.sys.safemode")) == "1";
+            // || check_key_combo();
 
         if safe_mode {
             info!("* Safe mode triggered");
